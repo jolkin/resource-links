@@ -1,0 +1,82 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Reproducibility image for the resource-reasoning coverage experiment.
+#
+# Builds the planner (kirk-v2 / OpSat) from the public enterprise Common Lisp
+# source (gitlab.com/mit-mers/enterprise/enterprise), pinned to ENTERPRISE_REF.
+# CPLEX and IPOPT are intentionally NOT installed: the combined
+# resource+temporal scenario used here is solved entirely by the combinatorial
+# STNU dynamic-controllability checker plus integer battery constraints, so no
+# float/nonlinear subsolver is ever invoked (the CPLEX bindings are gated behind
+# the :opsat-v3/cplex feature and excluded from the source registry below). This
+# keeps the image free of proprietary solver binaries and fully redistributable.
+#
+# Build (context = the repository root, so ./build-deps.lisp resolves):
+#   docker build -f docker/Dockerfile.kirk -t resource-repro-kirk .
+# ─────────────────────────────────────────────────────────────────────────────
+FROM clfoundation/sbcl:2.2.4
+
+# Build-time system packages (no CPLEX). libssl/zlib/git support the Lisp deps.
+# The base image is Debian bullseye, which now lives on archive.debian.org.
+RUN sed -i -e "s|deb.debian.org|archive.debian.org|g" -e "s|security.debian.org|archive.debian.org|g" /etc/apt/sources.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl wget git libssl-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /common-lisp
+
+# A recent ASDF, installed into SBCL's contrib area so (require :asdf) finds it.
+RUN wget -q https://common-lisp.net/project/asdf/archives/asdf.tar.gz \
+    && tar -xf asdf.tar.gz && rm asdf.tar.gz \
+    && cd asdf-* \
+    && CL_SOURCE_REGISTRY="$(pwd)//:" \
+       sbcl --non-interactive --no-userinit --no-sysinit \
+            --load "tools/load-asdf.lisp" --load "uiop/uiop.asd" \
+            --load "tools/install-asdf.lisp" > /dev/null 2>&1 \
+    && cd .. && rm -rf asdf-*
+
+# ASDF source registry: index the whole enterprise tree, EXCLUDING the CPLEX
+# bindings (they require IBM CPLEX headers we do not ship; kirk-v2 does not need
+# them and num-opt gates CPLEX behind a feature flag).
+RUN mkdir -p /root/.config/common-lisp/source-registry.conf.d \
+    && printf '(:exclude "claw-cplex" "cplex-cffi")\n' \
+       > /root/.config/common-lisp/source-registry.conf.d/20-excludes.conf \
+    && printf '(:tree "/common-lisp")\n' \
+       > /root/.config/common-lisp/source-registry.conf.d/30-root.conf
+
+# Quicklisp, auto-loaded in every subsequent SBCL session. The dist is pinned to the one the
+# paper's image used; later dists dropped some dependencies (e.g. mockingbird).
+ARG QL_DIST=http://beta.quicklisp.org/dist/quicklisp/2026-01-01/distinfo.txt
+RUN wget -q https://beta.quicklisp.org/quicklisp.lisp \
+    && sbcl --non-interactive --load quicklisp.lisp \
+            --eval "(quicklisp-quickstart:install)" --eval "(uiop:quit)" \
+    && sbcl --non-interactive --load /root/quicklisp/setup.lisp \
+            --eval "(ql-dist:install-dist \"$QL_DIST\" :replace t :prompt nil)" --eval "(uiop:quit)" \
+    && rm quicklisp.lisp \
+    && printf '#-quicklisp\n(let ((ql (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))\n  (when (probe-file ql) (load ql)))\n' \
+       >> /root/.sbclrc
+
+# Enterprise Lisp source (the planner + solver), pinned to the commit used for the paper.
+ARG ENTERPRISE_URL=https://gitlab.com/mit-mers/enterprise/enterprise.git
+ARG ENTERPRISE_REF=93ee10f9f06442764b03ef5d48cfe2590165ffc2
+RUN git init -q /common-lisp/enterprise \
+    && cd /common-lisp/enterprise \
+    && git fetch -q --depth 1 "$ENTERPRISE_URL" "$ENTERPRISE_REF" \
+    && git checkout -q FETCH_HEAD && rm -rf .git
+
+# Pre-fetch the external Quicklisp dependencies kirk-v2 needs.
+COPY build-deps.lisp /common-lisp/build-deps.lisp
+RUN sbcl --non-interactive --eval "(load \"/root/quicklisp/setup.lisp\")" \
+         --load /common-lisp/build-deps.lisp --eval "(uiop:quit)"
+RUN sbcl --non-interactive --eval "(load \"/root/quicklisp/setup.lisp\")" \
+         --load /common-lisp/enterprise/dependencies.lisp --eval "(uiop:quit)"
+
+# Compile kirk-v2 ONCE so its FASLs are cached in this image layer; then the
+# experiment driver (full_solve.lisp) loads it instantly on every `docker run`.
+RUN sbcl --non-interactive --eval "(load \"/root/quicklisp/setup.lisp\")" \
+         --eval "(require :asdf)" \
+         --eval "(declaim (sb-ext:muffle-conditions style-warning))" \
+         --eval "(handler-bind ((warning #'muffle-warning)) (asdf:load-system :kirk-v2))" \
+         --eval "(format t \"~%### kirk-v2 loaded; CPLEX feature present: ~A~%\" (uiop:featurep :opsat-v3/cplex))" \
+         --eval "(uiop:quit)"
+
+WORKDIR /work
