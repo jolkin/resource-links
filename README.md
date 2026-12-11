@@ -1,6 +1,6 @@
 # Temporal Planning with Uncertainty and Resources through Ordering Constraints
 
-Jake Olkin, Tiago Vaquero, Brian Williams. AAAI-27.
+Jake Olkin, Tiago Vaquero, Brian C. Williams. AAAI-27.
 
 **Project page:** https://jolkin.github.io/resource-links/ (paper, supplement, poster)
 
@@ -173,7 +173,7 @@ docs/                       project page (GitHub Pages)
 ```bibtex
 @inproceedings{olkin2027resourcelinks,
   title     = {Temporal Planning with Uncertainty and Resources through Ordering Constraints},
-  author    = {Olkin, Jake and Vaquero, Tiago and Williams, Brian},
+  author    = {Olkin, Jake and Vaquero, Tiago and Williams, Brian C.},
   booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
   year      = {2027}
 }
